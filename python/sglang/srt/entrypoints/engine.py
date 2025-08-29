@@ -20,6 +20,7 @@ This file implements python APIs for the inference engine.
 import asyncio
 import atexit
 import dataclasses
+import json
 import logging
 import multiprocessing as mp
 import os
@@ -63,6 +64,7 @@ from sglang.srt.managers.io_struct import (
 from sglang.srt.managers.scheduler import run_scheduler_process
 from sglang.srt.managers.template_manager import TemplateManager
 from sglang.srt.managers.tokenizer_manager import TokenizerManager
+from sglang.srt.mcp_manager import MCPManager
 from sglang.srt.server_args import PortArgs, ServerArgs
 from sglang.srt.torch_memory_saver_adapter import TorchMemorySaverAdapter
 from sglang.srt.utils import (
@@ -131,6 +133,13 @@ class Engine(EngineBase):
         self.tokenizer_manager = tokenizer_manager
         self.template_manager = template_manager
         self.scheduler_info = scheduler_info
+        
+        # Initialize MCP manager if enabled
+        self.mcp_manager = None
+        if server_args.enable_mcp:
+            self.mcp_manager = MCPManager()
+            # Initialize MCP connections asynchronously
+            asyncio.create_task(self._initialize_mcp())
 
         context = zmq.Context(2)
         self.send_to_rpc = get_zmq_socket(
@@ -348,8 +357,58 @@ class Engine(EngineBase):
         ret = loop.run_until_complete(generator.__anext__())
         return ret
 
+    async def _initialize_mcp(self):
+        """Initialize MCP connections from configuration file."""
+        if not self.mcp_manager:
+            return
+            
+        try:
+            config_path = self.server_args.mcp_config_path
+            if not config_path:
+                logger.error("MCP enabled but no config path provided")
+                return
+                
+            if not os.path.exists(config_path):
+                logger.error(f"MCP config file not found: {config_path}")
+                return
+                
+            with open(config_path, 'r') as f:
+                mcp_config = json.load(f)
+                
+            logger.info(f"Initializing MCP with config: {config_path}")
+            await self.mcp_manager.initialize_from_config(mcp_config)
+            logger.info("MCP initialization completed successfully")
+            
+        except Exception as e:
+            logger.error(f"Failed to initialize MCP: {e}", exc_info=True)
+            
+    def get_mcp_tools(self) -> List[dict]:
+        """Get list of available MCP tools in OpenAI format."""
+        if self.mcp_manager and self.mcp_manager._initialized:
+            return self.mcp_manager.get_tool_schemas()
+        return []
+        
+    async def execute_mcp_tool(self, tool_name: str, arguments: dict):
+        """Execute an MCP tool."""
+        if not self.mcp_manager:
+            raise ValueError("MCP not enabled")
+        return await self.mcp_manager.execute_tool(tool_name, arguments)
+
     def shutdown(self):
         """Shutdown the engine"""
+        # Shutdown MCP connections if enabled
+        if self.mcp_manager:
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    # If the loop is running, schedule the shutdown
+                    asyncio.create_task(self.mcp_manager.shutdown())
+                else:
+                    # If no loop is running, run it synchronously
+                    asyncio.run(self.mcp_manager.shutdown())
+            except Exception as e:
+                logger.error(f"Error shutting down MCP manager: {e}")
+                
         kill_process_tree(os.getpid(), include_parent=False)
 
     def __enter__(self):

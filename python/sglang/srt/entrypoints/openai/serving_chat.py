@@ -56,6 +56,32 @@ class OpenAIServingChat(OpenAIServingBase):
 
     def _request_id_prefix(self) -> str:
         return "chatcmpl-"
+    
+    def _add_mcp_tools(self, existing_tools: Optional[List[Dict]]) -> Optional[List[Dict]]:
+        """Add MCP tools to existing tools list."""
+        # Import here to avoid circular imports
+        from sglang.srt.entrypoints.http_server import _global_state
+        
+        if not _global_state or not _global_state.mcp_manager:
+            return existing_tools
+            
+        mcp_tools = _global_state.mcp_manager.get_tool_schemas()
+        if not mcp_tools:
+            return existing_tools
+            
+        # Convert MCP tools to the format expected by SGLang
+        formatted_mcp_tools = []
+        for tool in mcp_tools:
+            if 'function' in tool:
+                formatted_mcp_tools.append(tool['function'])
+                
+        if not formatted_mcp_tools:
+            return existing_tools
+            
+        if existing_tools is None:
+            return formatted_mcp_tools
+        else:
+            return existing_tools + formatted_mcp_tools
 
     def _validate_request(self, request: ChatCompletionRequest) -> Optional[str]:
         """Validate that the input is valid."""
@@ -172,6 +198,9 @@ class OpenAIServingChat(OpenAIServingBase):
                 ]
             else:
                 tools = [item.function.model_dump() for item in request.tools]
+                
+        # Include MCP tools if available
+        tools = self._add_mcp_tools(tools)
 
             tool_call_parser = self.tokenizer_manager.server_args.tool_call_parser
             parser = FunctionCallParser(request.tools, tool_call_parser)

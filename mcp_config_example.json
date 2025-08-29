@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "calculator": {
+      "command": "python",
+      "args": ["test_mcp_server.py"],
+      "transport": "stdio"
+    }
+  }
+}

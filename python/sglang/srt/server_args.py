@@ -136,6 +136,10 @@ class ServerArgs:
     reasoning_parser: Optional[str] = None
     tool_call_parser: Optional[str] = None
     tool_server: Optional[str] = None
+    
+    # MCP (Model Context Protocol) configuration
+    mcp_config_path: Optional[str] = None
+    enable_mcp: bool = False
 
     # Data parallelism
     dp_size: int = 1
@@ -1259,6 +1263,18 @@ class ServerArgs:
             type=str,
             default=None,
             help="Either 'demo' or a comma-separated list of tool server urls to use for the model. If not specified, no tool server will be used.",
+        )
+        parser.add_argument(
+            "--enable-mcp",
+            action="store_true",
+            default=ServerArgs.enable_mcp,
+            help="Enable MCP (Model Context Protocol) support for connecting to external tools.",
+        )
+        parser.add_argument(
+            "--mcp-config-path",
+            type=str,
+            default=ServerArgs.mcp_config_path,
+            help="Path to MCP configuration file defining servers and tools. Required when --enable-mcp is used.",
         )
 
         # Data parallelism

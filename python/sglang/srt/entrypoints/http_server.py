@@ -93,6 +93,7 @@ from sglang.srt.managers.io_struct import (
 )
 from sglang.srt.managers.template_manager import TemplateManager
 from sglang.srt.managers.tokenizer_manager import ServerStatus, TokenizerManager
+from sglang.srt.mcp_manager import MCPManager
 from sglang.srt.metrics.func_timer import enable_func_timer
 from sglang.srt.reasoning_parser import ReasoningParser
 from sglang.srt.server_args import ServerArgs
@@ -120,6 +121,7 @@ class _GlobalState:
     tokenizer_manager: TokenizerManager
     template_manager: TemplateManager
     scheduler_info: Dict
+    mcp_manager: Optional['MCPManager'] = None
 
 
 _global_state: Optional[_GlobalState] = None
@@ -373,6 +375,36 @@ async def get_server_info():
 @app.get("/get_load")
 async def get_load():
     return await _global_state.tokenizer_manager.get_load()
+
+
+@app.get("/mcp_status")
+async def get_mcp_status():
+    """Get MCP connection status and available tools."""
+    if not _global_state.mcp_manager:
+        return ORJSONResponse({
+            "enabled": False,
+            "message": "MCP is not enabled"
+        })
+    
+    try:
+        status = await _global_state.mcp_manager.test_connection()
+        tools = _global_state.mcp_manager.get_tool_schemas()
+        
+        return ORJSONResponse({
+            "enabled": True,
+            "initialized": _global_state.mcp_manager._initialized,
+            "connections": status,
+            "tools": [{"name": tool.get("function", {}).get("name"), 
+                      "description": tool.get("function", {}).get("description")} 
+                     for tool in tools],
+            "total_tools": len(tools)
+        })
+    except Exception as e:
+        return ORJSONResponse({
+            "enabled": True,
+            "error": str(e),
+            "initialized": False
+        }, status_code=500)
 
 
 # example usage:
@@ -1048,6 +1080,29 @@ def _create_error_response(e):
     )
 
 
+async def _initialize_mcp(mcp_manager: MCPManager, server_args: ServerArgs):
+    """Initialize MCP connections from configuration file."""
+    try:
+        config_path = server_args.mcp_config_path
+        if not config_path:
+            logger.error("MCP enabled but no config path provided")
+            return
+            
+        if not os.path.exists(config_path):
+            logger.error(f"MCP config file not found: {config_path}")
+            return
+            
+        with open(config_path, 'r') as f:
+            mcp_config = json.load(f)
+            
+        logger.info(f"Initializing MCP with config: {config_path}")
+        await mcp_manager.initialize_from_config(mcp_config)
+        logger.info("MCP initialization completed successfully")
+        
+    except Exception as e:
+        logger.error(f"Failed to initialize MCP: {e}", exc_info=True)
+
+
 def launch_server(
     server_args: ServerArgs,
     pipe_finish_writer: Optional[multiprocessing.connection.Connection] = None,
@@ -1071,11 +1126,20 @@ def launch_server(
     tokenizer_manager, template_manager, scheduler_info = _launch_subprocesses(
         server_args=server_args
     )
+    
+    # Initialize MCP manager if enabled
+    mcp_manager = None
+    if server_args.enable_mcp:
+        mcp_manager = MCPManager()
+        # Initialize MCP connections asynchronously
+        asyncio.create_task(_initialize_mcp(mcp_manager, server_args))
+    
     set_global_state(
         _GlobalState(
             tokenizer_manager=tokenizer_manager,
             template_manager=template_manager,
             scheduler_info=scheduler_info,
+            mcp_manager=mcp_manager,
         )
     )
 
